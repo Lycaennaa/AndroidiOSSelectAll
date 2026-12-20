@@ -32,8 +32,10 @@ android {
         applicationId = "com.lycaennaa.iosselectall"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        // Release workflow overrides these via -PversionName=… -PversionCode=…
+        // (MAJOR.MINOR.PATCH); local builds keep the defaults below.
+        versionCode = project.findProperty("versionCode")?.toString()?.toInt() ?: 1
+        versionName = project.findProperty("versionName")?.toString() ?: "1.0"
     }
 
     signingConfigs {
