@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.TouchInteractionController
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -55,10 +56,14 @@ class SelectAllAccessibilityService : AccessibilityService() {
 
     // Single acquisition owner for the touch controller: logs once on
     // failure instead of each call site swallowing it differently.
-    private fun touchControllerOrNull(): TouchInteractionController? =
-        runCatching { getTouchInteractionController(DISPLAY_ID) }
+    // API 33+ only: the touch-interaction API does not exist below it,
+    // so callers must check the SDK level before invoking this.
+    private fun touchControllerOrNull(): TouchInteractionController? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        return runCatching { getTouchInteractionController(DISPLAY_ID) }
             .onFailure { Log.w(TAG, "getTouchInteractionController failed", it) }
             .getOrNull()
+    }
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -72,17 +77,22 @@ class SelectAllAccessibilityService : AccessibilityService() {
         }
     }
 
-    private val touchCallback = object : TouchInteractionController.Callback {
-        override fun onMotionEvent(event: MotionEvent) {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> onDown(event)
-                MotionEvent.ACTION_POINTER_DOWN -> doubleTapDetector.clear()
-                MotionEvent.ACTION_CANCEL -> doubleTapDetector.clear()
+    // Lazy so the API 33 Callback class is only loaded on devices that
+    // can use it; only registerTouchCallback() (API 33+ only) accesses it.
+    private val touchCallback: TouchInteractionController.Callback by lazy {
+        object : TouchInteractionController.Callback {
+            override fun onMotionEvent(event: MotionEvent) {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> onDown(event)
+                    MotionEvent.ACTION_POINTER_DOWN -> doubleTapDetector.clear()
+                    MotionEvent.ACTION_CANCEL -> doubleTapDetector.clear()
+                }
             }
-        }
 
-        override fun onStateChanged(state: Int) {
-            Log.i(TAG, "Touch state: ${TouchInteractionController.stateToString(state)}")
+            override fun onStateChanged(state: Int) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+                Log.i(TAG, "Touch state: ${TouchInteractionController.stateToString(state)}")
+            }
         }
     }
 
@@ -95,15 +105,18 @@ class SelectAllAccessibilityService : AccessibilityService() {
                 AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE or
                 AccessibilityServiceInfo.FLAG_SEND_MOTION_EVENTS
         }
-        // Register immediately, and again shortly after: registerCallback
-        // silently no-ops (setServiceDetectsGestures) if the connection is
-        // not yet initialised, which would leave the service deaf.
-        registerTouchCallback()
-        handler.postDelayed({ registerTouchCallback() }, 1000L)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Register immediately, and again shortly after: registerCallback
+            // silently no-ops (setServiceDetectsGestures) if the connection is
+            // not yet initialised, which would leave the service deaf.
+            registerTouchCallback()
+            handler.postDelayed({ registerTouchCallback() }, 1000L)
+        }
         Log.i(TAG, "SelectAll service connected")
     }
 
     private fun registerTouchCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         val controller = touchControllerOrNull() ?: return
         // registerCallback is idempotent for the same callback instance
         // (keyed map), so re-asserting it is cheap and self-heals a
@@ -117,6 +130,9 @@ class SelectAllAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onGesture(event: AccessibilityGestureEvent): Boolean {
+        // AccessibilityGestureEvent.getGestureId()/getMotionEvents() are
+        // API 30/31; below that the framework never delivers gestures.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return super.onGesture(event)
         if (event.gestureId == GESTURE_DOUBLE_TAP) {
             val up = event.motionEvents.lastOrNull { it.actionMasked == MotionEvent.ACTION_UP }
             if (up != null) {
@@ -133,11 +149,15 @@ class SelectAllAccessibilityService : AccessibilityService() {
             // Drop pending retries and the delayed re-registration: a
             // retry scheduled before unbind must never act afterwards.
             handler.removeCallbacksAndMessages(null)
-            touchControllerOrNull()?.unregisterCallback(touchCallback)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                touchControllerOrNull()?.unregisterCallback(touchCallback)
+            }
         }
 
     override fun onDestroy() {
-        touchControllerOrNull()?.unregisterAllCallbacks()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            touchControllerOrNull()?.unregisterAllCallbacks()
+        }
         super.onDestroy()
     }
 
@@ -150,22 +170,26 @@ class SelectAllAccessibilityService : AccessibilityService() {
         // TOUCH_INTERACTING, and DRAGGING — so skip exactly those two
         // states and log loudly; a swallowed throw there is what used to
         // leave presses intercepted (the edge-swipe symptom).
-        val controller = touchControllerOrNull()
-        if (controller != null) {
-            val state = controller.getState()
-            if (state == TouchInteractionController.STATE_DELEGATING ||
-                state == TouchInteractionController.STATE_TOUCH_EXPLORING
-            ) {
-                Log.w(TAG, "Skipping requestDelegating: state=${TouchInteractionController.stateToString(state)}")
-            } else {
-                try {
-                    controller.requestDelegating()
-                } catch (e: IllegalStateException) {
-                    Log.w(TAG, "requestDelegating refused (state=${TouchInteractionController.stateToString(controller.getState())})")
+        // Only ever invoked from touchCallback, which is API 33+ only;
+        // the guard keeps lint from flagging the touch-interaction calls.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val controller = touchControllerOrNull()
+            if (controller != null) {
+                val state = controller.getState()
+                if (state == TouchInteractionController.STATE_DELEGATING ||
+                    state == TouchInteractionController.STATE_TOUCH_EXPLORING
+                ) {
+                    Log.w(TAG, "Skipping requestDelegating: state=${TouchInteractionController.stateToString(state)}")
+                } else {
+                    try {
+                        controller.requestDelegating()
+                    } catch (e: IllegalStateException) {
+                        Log.w(TAG, "requestDelegating refused (state=${TouchInteractionController.stateToString(controller.getState())})")
+                    }
                 }
+            } else {
+                Log.w(TAG, "Skipping requestDelegating: no touch controller")
             }
-        } else {
-            Log.w(TAG, "Skipping requestDelegating: no touch controller")
         }
         Log.i(TAG, "DOWN at (${event.x}, ${event.y})")
         if (doubleTapDetector.onDown(event.eventTime, event.x, event.y)) {
@@ -257,8 +281,17 @@ class SelectAllAccessibilityService : AccessibilityService() {
         return best
     }
 
-    private fun AccessibilityNodeInfo.isSelectableTextNode(): Boolean =
-        (isTextSelectable() || isEditable()) && !text.isNullOrEmpty()
+    private fun AccessibilityNodeInfo.isSelectableTextNode(): Boolean {
+        // isTextSelectable() is API 33; below that, editable nodes are the
+        // only ones ACTION_SET_SELECTION applies to, and the touch path
+        // that reaches here is API 33+ only anyway.
+        val selectable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            isTextSelectable()
+        } else {
+            false
+        }
+        return (selectable || isEditable()) && !text.isNullOrEmpty()
+    }
 }
 
 private const val TAG = "IOSSelectAll"

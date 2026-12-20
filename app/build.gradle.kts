@@ -30,7 +30,9 @@ android {
 
     defaultConfig {
         applicationId = "com.lycaennaa.iosselectall"
-        minSdk = 26
+        // 33 = first version with the touch-interaction API the service
+        // relies on (TouchInteractionController, isTextSelectable).
+        minSdk = 33
         targetSdk = 36
         // Release workflow overrides these via -PversionName=… -PversionCode=…
         // (MAJOR.MINOR.PATCH); local builds keep the defaults below.

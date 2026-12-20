@@ -46,9 +46,10 @@ take effect in the launcher until it restarts.
 
 ## Development
 
-Gradle 9.8.2, AGP 9.4.1, Kotlin, Java 17, `minSdk` 26, `compileSdk` /
-`targetSdk` 36. No third-party runtime dependencies — plain Android framework
-plus the Kotlin standard library.
+Gradle 9.8.2, AGP 9.4.1, Kotlin, Java 17, `minSdk` 33 (Android 13 — the
+first release with the touch-interaction API the service uses),
+`compileSdk` / `targetSdk` 36. No third-party runtime dependencies — plain
+Android framework plus the Kotlin standard library.
 
 ```sh
 just --list      # available recipes
