@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">iOS Select All</string>
+    <string name="accessibility_service_label">iOS Select All</string>
+    <string name="accessibility_service_description">Double-tap any text on screen to select all of it, like iOS.</string>
+
+    <string name="service_enabled">Service enabled. Go to any app and double-tap text to select it all.</string>
+    <string name="service_disabled">Service is off. Turn it on to use double-tap select-all.</string>
+    <string name="open_accessibility_settings">Open accessibility settings</string>
+    <string name="hide_launcher">Hide launcher icon</string>
+    <string name="hide_launcher_hint">Hiding may not take effect in the launcher until it restarts. You can still open the app via Settings &gt; Apps.</string>
+    <string name="show_launcher">Show launcher icon</string>
+    <string name="test_hint">Text field below is for testing: type something, then double-tap it.</string>
+    <string name="test_field_hint">Type here, then double-tap the text</string>
+</resources>
