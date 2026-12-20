@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    flagRequestTouchExplorationMode: the framework only delivers gestures
+    (incl. GESTURE_DOUBLE_TAP) and motion events to a service that asks for it.
+    canRequestTouchExplorationMode: REQUIRED companion capability - without
+    it the framework never enables touch-exploration delivery for the
+    TouchInteractionController, no matter what the flag says.
+    flagSendMotionEvents: lets us see the touch events for the double-tap so
+    we can keep the tap location; the events still reach the app underneath.
+    flagDefault: keep the service's own UI focusable (harmless).
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRequestTouchExplorationMode|flagSendMotionEvents|flagDefault"
+    android:canRequestTouchExplorationMode="true"
+    android:canRetrieveWindowContent="true"
+    android:notificationTimeout="100"
+    android:description="@string/accessibility_service_description" />

@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:allowBackup="true"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.IOSSelectAll">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true" />
+
+        <!--
+            The launcher icon is this alias, not MainActivity itself, so it
+            can be toggled off (PackageManager.setComponentEnabledSetting)
+            without hiding the activity. Disabling it removes the icon;
+            the activity itself stays enabled and is reachable via
+            Settings > Apps > Open, or an explicit intent.
+        -->
+        <activity-alias
+            android:name=".MainActivityLauncher"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!--
+            Always-enabled front door for Settings > Apps > Open. The
+            launcher alias above is the only LAUNCHER entry, so disabling
+            it would also hide the "Open" button in App Info (which uses
+            getLaunchIntentForPackage). CATEGORY_INFO is the first category
+            that lookup tries, and it never produces a launcher icon.
+        -->
+        <activity-alias
+            android:name=".MainActivityInfo"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.INFO" />
+            </intent-filter>
+        </activity-alias>
+        <service
+            android:name=".SelectAllAccessibilityService"
+            android:exported="true"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/select_all_accessibility_service" />
+        </service>
+    </application>
+</manifest>
