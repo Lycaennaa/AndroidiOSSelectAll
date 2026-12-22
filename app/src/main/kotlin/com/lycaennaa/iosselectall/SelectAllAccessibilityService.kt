@@ -4,6 +4,11 @@ import android.accessibilityservice.AccessibilityGestureEvent
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.TouchInteractionController
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
@@ -37,7 +42,12 @@ import android.view.accessibility.AccessibilityNodeInfo
  *  4. The framework's own `GESTURE_DOUBLE_TAP` is also handled as a
  *     fallback, in case the framework consumes the gesture first.
  *
- * Single taps are never held, so ordinary interaction is unchanged.
+ *  5. While the keyguard is up, touch exploration is suspended: the
+ *    flag converts presses (including on the fingerprint area) into
+ *    hover/exploration input, so the keyguard never receives the
+ *    unlock press and falls back to the PIN pad, ring and all. There
+ *    is no selectable text on the lock screen anyway, so the flag is
+ *    cleared on lock and restored on unlock.
  */
 class SelectAllAccessibilityService : AccessibilityService() {
 
@@ -54,6 +64,10 @@ class SelectAllAccessibilityService : AccessibilityService() {
     private val touchSlop: Float
         get() = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
 
+    // Applied keyguard state; null until the first read. The touch
+    // callback must not run while locked (see class doc).
+    private var keyguardLocked: Boolean? = null
+    private val handler = Handler(Looper.getMainLooper())
     // Single acquisition owner for the touch controller: logs once on
     // failure instead of each call site swallowing it differently.
     // API 33+ only: the touch-interaction API does not exist below it,
@@ -65,7 +79,14 @@ class SelectAllAccessibilityService : AccessibilityService() {
             .getOrNull()
     }
 
-    private val handler = Handler(Looper.getMainLooper())
+    private val keyguardReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_USER_PRESENT,
+                Intent.ACTION_SCREEN_OFF -> refreshKeyguardState()
+            }
+        }
+    }
 
     private val selectAllRetry = object : Runnable {
         private var node: AccessibilityNodeInfo? = null
@@ -100,18 +121,17 @@ class SelectAllAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         serviceInfo = serviceInfo.apply {
             // Defensive: the XML already sets these, but keep the service
-            // functional if the config is ever edited.
-            flags = flags or
-                AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE or
-                AccessibilityServiceInfo.FLAG_SEND_MOTION_EVENTS
+            // functional if the config is ever edited. Touch exploration
+            // is applied by refreshKeyguardState below, once the lock
+            // state is known.
+            flags = flags or AccessibilityServiceInfo.FLAG_SEND_MOTION_EVENTS
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // Register immediately, and again shortly after: registerCallback
-            // silently no-ops (setServiceDetectsGestures) if the connection is
-            // not yet initialised, which would leave the service deaf.
-            registerTouchCallback()
-            handler.postDelayed({ registerTouchCallback() }, 1000L)
+        refreshKeyguardState()
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_OFF)
         }
+        registerReceiver(keyguardReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         Log.i(TAG, "SelectAll service connected")
     }
 
@@ -125,7 +145,82 @@ class SelectAllAccessibilityService : AccessibilityService() {
         controller.registerCallback(null, touchCallback)
         Log.i(TAG, "Touch callback registered")
     }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+
+    /**
+     * Register now and again shortly after: the immediate call can
+     * silently no-op (setServiceDetectsGestures) if the connection is
+     * not yet initialised, which would leave the service deaf. Used by
+     * both first connect and unlock so the retry policy is one place.
+     */
+    private fun registerTouchCallbackWithRetry() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        registerTouchCallback()
+        handler.postDelayed(registerTouchCallbackDelayed, 1000L)
+    }
+
+    private val registerTouchCallbackDelayed = object : Runnable {
+        override fun run() = registerTouchCallback()
+    }
+    /**
+     * Re-read the keyguard state and apply it. While locked, touch
+     * exploration is suspended so presses (fingerprint included) reach
+     * the keyguard directly; on unlock it is restored and the touch
+     * callback re-registered. An unreadable keyguard manager fails
+     * closed: unknown counts as locked.
+     */
+    private fun refreshKeyguardState() {
+        val manager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val locked = when {
+            manager == null -> {
+                Log.w(TAG, "KeyguardManager unavailable; treating as locked")
+                true
+            }
+            else -> manager.isKeyguardLocked
+        }
+        when (keyguardAction(keyguardLocked, locked)) {
+            KeyguardAction.NONE -> Unit
+            KeyguardAction.SUSPEND -> suspendTouchExploration()
+            KeyguardAction.RESTORE -> restoreTouchExploration()
+        }
+    }
+
+    private fun suspendTouchExploration() {
+        keyguardLocked = true
+        Log.i(TAG, "Keyguard locked; touch exploration suspended")
+        setTouchExplorationEnabled(false)
+        // Drop a not-yet-fired registration, and cancel any pending
+        // select-all retry: it captured an unlocked-window node and
+        // must not fire while locked.
+        handler.removeCallbacks(registerTouchCallbackDelayed)
+        handler.removeCallbacks(selectAllRetry)
+        // Forget any pending first tap: a tap just before lock must
+        // not pair with the first tap after unlock.
+        doubleTapDetector.clear()
+    }
+
+    private fun restoreTouchExploration() {
+        keyguardLocked = false
+        Log.i(TAG, "Keyguard unlocked; touch exploration restored")
+        setTouchExplorationEnabled(true)
+        registerTouchCallbackWithRetry()
+    }
+
+    private fun setTouchExplorationEnabled(enabled: Boolean) {
+        serviceInfo = serviceInfo.apply {
+            flags = flagsWithTouchExploration(flags, enabled)
+        }
+    }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // The keyguard's windows are owned by SystemUI; a window-state
+        // change there is the cue to re-check the lock state. Unlock
+        // itself is covered by ACTION_USER_PRESENT, so this also
+        // catches a lock that arrives without a screen-off.
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            event.packageName == "com.android.systemui"
+        ) {
+            refreshKeyguardState()
+        }
+    }
 
     override fun onInterrupt() = Unit
 
@@ -137,6 +232,9 @@ class SelectAllAccessibilityService : AccessibilityService() {
             val up = event.motionEvents.lastOrNull { it.actionMasked == MotionEvent.ACTION_UP }
             if (up != null) {
                 Log.i(TAG, "Framework GESTURE_DOUBLE_TAP at (${up.x}, ${up.y})")
+                // The keyguard gate lives in handleDoubleTapAt, the
+                // single sink both entry points reach, so a framework
+                // double-tap delivered while locked is dropped there.
                 handleDoubleTapAt(up.x, up.y)
                 return true
             }
@@ -146,9 +244,15 @@ class SelectAllAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: android.content.Intent?) =
         super.onUnbind(intent).also {
+            // Forget the applied lock state: if this instance survives
+            // and is rebound, the next refreshKeyguardState must treat
+            // it as a first read and re-apply the flag + registration.
+            keyguardLocked = null
             // Drop pending retries and the delayed re-registration: a
             // retry scheduled before unbind must never act afterwards.
             handler.removeCallbacksAndMessages(null)
+            runCatching { unregisterReceiver(keyguardReceiver) }
+                .onFailure { Log.w(TAG, "unregisterReceiver(keyguardReceiver) failed", it) }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 touchControllerOrNull()?.unregisterCallback(touchCallback)
             }
@@ -162,6 +266,9 @@ class SelectAllAccessibilityService : AccessibilityService() {
     }
 
     private fun onDown(event: MotionEvent) {
+        // No keyguard gate here: handleDoubleTapAt is the single sink
+        // for both entry points, and delegation must still happen for
+        // presses while locked (the keyguard needs them).
         // Delegate first: the app must see this press, and delegation is
         // only meaningful while the finger is still down. After this the
         // callback receives no further motion events for this press.
@@ -200,6 +307,10 @@ class SelectAllAccessibilityService : AccessibilityService() {
 
     /** One owner for the select-all + delayed re-apply sequence. */
     private fun handleDoubleTapAt(x: Float, y: Float) {
+        // No selectable text exists on the lock screen; dropping here
+        // covers both the touch callback and the framework gesture
+        // fallback, which bypass the touch-callback gate.
+        if (keyguardLocked == true) return
         // Resolve the hit node now, while the finger is still down, and
         // retry on that same node. Resolving again 100 ms later is unsafe:
         // rootInActiveWindow then falls back to the input-focused window,
@@ -297,3 +408,31 @@ class SelectAllAccessibilityService : AccessibilityService() {
 private const val TAG = "IOSSelectAll"
 private const val DISPLAY_ID = 0
 private const val RETRY_DELAY_MS = 100L
+
+/**
+ * [flags] with [AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE]
+ * added or removed; every other flag is preserved. Pure so the lock-screen
+ * suspension can be unit-tested without the framework.
+ */
+internal fun flagsWithTouchExploration(flags: Int, enabled: Boolean): Int =
+    if (enabled) {
+        flags or AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE
+    } else {
+        flags and AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE.inv()
+    }
+
+/** What a keyguard-state read should do relative to the state last applied. */
+internal enum class KeyguardAction { NONE, SUSPEND, RESTORE }
+
+/**
+ * Decide the action for a fresh lock read given the state last applied
+ * (`previous == null` on first connect, where the desired flag still has
+ * to be applied). Pure so the suspension pairing can be unit-tested
+ * without the framework.
+ */
+internal fun keyguardAction(previous: Boolean?, locked: Boolean): KeyguardAction =
+    when {
+        previous == locked -> KeyguardAction.NONE
+        locked -> KeyguardAction.SUSPEND
+        else -> KeyguardAction.RESTORE
+    }
