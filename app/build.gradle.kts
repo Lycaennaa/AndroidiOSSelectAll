@@ -36,8 +36,8 @@ android {
         targetSdk = 36
         // Release workflow overrides these via -PversionName=… -PversionCode=…
         // (MAJOR.MINOR.PATCH); local builds keep the defaults below.
-        versionCode = project.findProperty("versionCode")?.toString()?.toInt() ?: 1
-        versionName = project.findProperty("versionName")?.toString() ?: "1.0"
+        versionCode = project.findProperty("versionCode")?.toString()?.toInt() ?: 2
+        versionName = project.findProperty("versionName")?.toString() ?: "1.0.1"
     }
 
     signingConfigs {
