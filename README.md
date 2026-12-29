@@ -13,6 +13,8 @@ and long-presses are untouched — the service never holds a press.
 just build
 just run
 ```
+You'll need [Just](https://github.com/casey/just) installed or open the justfile
+and use the commands manually.
 
 Then open the app and turn the service on from **Open accessibility settings**
 (Settings → Accessibility → *iOS Select All*). The app shows whether the
