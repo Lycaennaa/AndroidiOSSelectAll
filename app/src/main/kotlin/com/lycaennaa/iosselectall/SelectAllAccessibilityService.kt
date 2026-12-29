@@ -35,10 +35,11 @@ import android.view.accessibility.AccessibilityNodeInfo
  *     exactly as before, so buttons, the drawer, scrolls and
  *     long-presses are unaffected.
  *  3. A second DOWN within the double-tap window on (about) the same spot
- *     as the previous DOWN is a double-tap: after delegating, we select
- *     all text in the deepest selectable node under the finger. The
- *     app's own double-tap word-selection may run first (on its UP), so
- *     the select-all is applied immediately and once more after 100 ms.
+ *     as the previous DOWN is a double-tap: after delegating, we resolve
+ *     the deepest selectable node under the finger and apply select-all
+ *     to it 150 ms later, once the app's own double-tap word-selection
+ *     (which runs on UP, after this DOWN) has had its turn — applying on
+ *     DOWN would be overwritten by it, then restored by a retry.
  *  4. The framework's own `GESTURE_DOUBLE_TAP` is also handled as a
  *     fallback, in case the framework consumes the gesture first.
  *
@@ -83,18 +84,20 @@ class SelectAllAccessibilityService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_USER_PRESENT,
-                Intent.ACTION_SCREEN_OFF -> refreshKeyguardState()
+                Intent.ACTION_SCREEN_OFF,
+                Intent.ACTION_SCREEN_ON -> refreshKeyguardState()
             }
         }
     }
 
-    private val selectAllRetry = object : Runnable {
-        private var node: AccessibilityNodeInfo? = null
-        fun set(node: AccessibilityNodeInfo) {
-            this.node = node
-        }
+    // Single pending select-all, deferred until after the app's UP
+    // handler has run. Holds the node resolved on DOWN; null when
+    // nothing is pending.
+    private var pendingSelectAllNode: AccessibilityNodeInfo? = null
+    private val pendingSelectAll = object : Runnable {
         override fun run() {
-            node?.let { applySelectAllTo(it) }
+            pendingSelectAllNode?.let { applySelectAllTo(it) }
+            pendingSelectAllNode = null
         }
     }
 
@@ -130,6 +133,7 @@ class SelectAllAccessibilityService : AccessibilityService() {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
         }
         registerReceiver(keyguardReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         Log.i(TAG, "SelectAll service connected")
@@ -189,10 +193,11 @@ class SelectAllAccessibilityService : AccessibilityService() {
         Log.i(TAG, "Keyguard locked; touch exploration suspended")
         setTouchExplorationEnabled(false)
         // Drop a not-yet-fired registration, and cancel any pending
-        // select-all retry: it captured an unlocked-window node and
+        // select-all: it captured an unlocked-window node and
         // must not fire while locked.
         handler.removeCallbacks(registerTouchCallbackDelayed)
-        handler.removeCallbacks(selectAllRetry)
+        handler.removeCallbacks(pendingSelectAll)
+        pendingSelectAllNode = null
         // Forget any pending first tap: a tap just before lock must
         // not pair with the first tap after unlock.
         doubleTapDetector.clear()
@@ -211,13 +216,16 @@ class SelectAllAccessibilityService : AccessibilityService() {
         }
     }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // The keyguard's windows are owned by SystemUI; a window-state
-        // change there is the cue to re-check the lock state. Unlock
-        // itself is covered by ACTION_USER_PRESENT, so this also
-        // catches a lock that arrives without a screen-off.
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-            event.packageName == "com.android.systemui"
-        ) {
+        // Any window-state change is a cue to re-check the lock state:
+        // an unlock usually lands on the foreground app's window, not
+        // SystemUI's, and a wake with no secure lock may never fire
+        // ACTION_USER_PRESENT. refreshKeyguardState is a no-op when
+        // nothing changed, so re-reading on every window change is
+        // cheap; without this the service could stay suspended (touch
+        // callback never re-registered) after an enabled-but-deaf
+        // restore. The keyguard gate in handleDoubleTapAt still
+        // drops double-taps while locked.
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             refreshKeyguardState()
         }
     }
@@ -311,10 +319,10 @@ class SelectAllAccessibilityService : AccessibilityService() {
         // covers both the touch callback and the framework gesture
         // fallback, which bypass the touch-callback gate.
         if (keyguardLocked == true) return
-        // Resolve the hit node now, while the finger is still down, and
-        // retry on that same node. Resolving again 100 ms later is unsafe:
-        // rootInActiveWindow then falls back to the input-focused window,
-        // so a keyboard double-tap could hit a field behind the keyboard.
+        // Resolve the hit node now, while the finger is still down.
+        // Resolving again later is unsafe: rootInActiveWindow then falls
+        // back to the input-focused window, so a keyboard double-tap
+        // could hit a field behind the keyboard.
         val root = rootInActiveWindow ?: run {
             Log.w(TAG, "No active window for select-all at ($x, $y)")
             return
@@ -323,17 +331,18 @@ class SelectAllAccessibilityService : AccessibilityService() {
             Log.w(TAG, "No selectable text node under ($x, $y)")
             return
         }
-        // The app will see this tap too and may select a word on its
-        // UP; apply now and again shortly after so select-all wins.
-        applySelectAllTo(node)
-        scheduleSelectAllRetry(node)
+        // Do NOT apply now: the app's own double-tap word-selection runs
+        // on UP, after this DOWN, and would overwrite an immediate
+        // select-all (the select / un-select / re-select flicker).
+        // Wait out the UP, then apply once, on this captured node.
+        scheduleSelectAll(node)
     }
 
-    /** Latest double-tap wins: cancel any pending retry before queueing. */
-    private fun scheduleSelectAllRetry(node: AccessibilityNodeInfo) {
-        handler.removeCallbacks(selectAllRetry)
-        selectAllRetry.set(node)
-        handler.postDelayed(selectAllRetry, RETRY_DELAY_MS)
+    /** Latest double-tap wins: cancel any pending apply before queueing. */
+    private fun scheduleSelectAll(node: AccessibilityNodeInfo) {
+        handler.removeCallbacks(pendingSelectAll)
+        pendingSelectAllNode = node
+        handler.postDelayed(pendingSelectAll, SELECT_ALL_DELAY_MS)
     }
 
     /**
@@ -407,7 +416,7 @@ class SelectAllAccessibilityService : AccessibilityService() {
 
 private const val TAG = "IOSSelectAll"
 private const val DISPLAY_ID = 0
-private const val RETRY_DELAY_MS = 100L
+private const val SELECT_ALL_DELAY_MS = 150L
 
 /**
  * [flags] with [AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE]

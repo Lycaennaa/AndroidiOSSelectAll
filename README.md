@@ -25,11 +25,13 @@ framework delivers the raw touch stream to a `TouchInteractionController`.
 On every `ACTION_DOWN` it delegates the press straight back to the app — so
 the app sees every press exactly as before — and only judges the tap from
 the `DOWN` position. A second `DOWN` within the system double-tap timeout
-(+100 ms) and within twice the touch slop is a double-tap: the service finds
-the deepest selectable text node under the finger and applies
-`ACTION_SET_SELECTION` from 0 to the text length, once immediately and once
-more after 100 ms (the app's own double-tap word-selection may run first, on
-`UP`). The framework's `GESTURE_DOUBLE_TAP` is handled as a fallback, in
+(+100 ms) and within twice the touch slop is a double-tap: the service
+resolves the deepest selectable text node under the finger, then applies
+`ACTION_SET_SELECTION` from 0 to the text length 150 ms later — after
+the app's own double-tap word-selection has run on `UP`, so it is not
+overwritten (applying on `DOWN` used to flicker: select-all, word
+selection, then select-all again). The framework's `GESTURE_DOUBLE_TAP`
+is handled as a fallback, in
 case the gesture is consumed first.
 
 Detection itself lives in `DoubleTapDetector`, a pure, Android-free class
